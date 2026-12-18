@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import PaymentModal from "./components/PaymentModal";
 import { PLANS, calculateEligibleOrder } from "./utils/eligibleOrderRules";
 
@@ -7,11 +7,30 @@ function App() {
   const [activePlan, setActivePlan] = useState(null);
   const [isModalOpen, setIsModalOpen] = useState(false);
 
+  // Backend plans state
+  const [backendPlans, setBackendPlans] = useState([]);
+  const [backendStatus, setBackendStatus] = useState("Connecting to backend...");
+
   // Test cart controls
   const [subtotal, setSubtotal] = useState(300);
   const [usedDiscount, setUsedDiscount] = useState(0);
   const [isBatched, setIsBatched] = useState(false);
   const [isVerified, setIsVerified] = useState(true);
+
+  useEffect(() => {
+    async function fetchPlans() {
+      try {
+        const res = await fetch("http://localhost:3001/api/plans");
+        if (!res.ok) throw new Error("Failed to load plans");
+        const data = await res.json();
+        setBackendPlans(data);
+        setBackendStatus(`Connected to backend (${data.length} plans loaded)`);
+      } catch {
+        setBackendStatus("Backend offline — using local PLANS fallback");
+      }
+    }
+    fetchPlans();
+  }, []);
 
   const orderResult = calculateEligibleOrder({
     planKey: activePlan || selectedPlan,
@@ -22,13 +41,17 @@ function App() {
   });
 
   return (
-    <div style={{ fontFamily: "sans-serif", maxWidth: "600px", margin: "40px auto", padding: "20px" }}>
+    <div style={{ fontFamily: "sans-serif", maxWidth: "600px", margin: "40px auto" }}>
       <h1 style={{ lineHeight: "1.2", fontSize: "32px", marginBottom: "8px" }}>
-  Swiggy Yaari — Person 4 Test Bench
-</h1>
+        Swiggy Yaari – Person 4 Test Bench
+      </h1>
+
+      <p style={{ color: "#666", marginBottom: "4px" }}>
+        Backend Status: <strong>{backendStatus}</strong>
+      </p>
       <p style={{ color: "#666" }}>
         Active Plan:{" "}
-        <strong>{activePlan ? PLANS[activePlan].name : "None (previewing selected plan)"}</strong>
+        <strong>{activePlan ? PLANS[activePlan].name : "None (previewing selected)"}</strong>
       </p>
 
       <h2>1. Choose a Plan (Mock Payment)</h2>
@@ -37,14 +60,16 @@ function App() {
           <div
             key={key}
             style={{
-              border: selectedPlan === key ? "2px solid #fc8019" : "1px solid #ccc",
+              border: selectedPlan === key ? "2px solid #fc8019" : "1px solid #ddd",
               borderRadius: "10px",
               padding: "12px",
               flex: "1 1 160px",
             }}
           >
             <h3 style={{ margin: "0 0 6px" }}>{plan.name}</h3>
-            <p style={{ margin: "0 0 4px" }}><strong>₹{plan.price}</strong> / {plan.durationMonths} mo</p>
+            <p style={{ margin: "0 0 4px" }}>
+              <strong>₹{plan.price}</strong> / {plan.durationMonths || 1} mo
+            </p>
             <p style={{ margin: "0 0 10px", fontSize: "13px", color: "#555" }}>
               {plan.discountPercent}% off (&gt;₹250) · Cap ₹{plan.monthlyCap}/mo
             </p>
@@ -71,7 +96,7 @@ function App() {
       </div>
 
       <h2>2. Test Eligible-Order Rules</h2>
-      <div style={{ display: "grid", gap: "10px", background: "#f9f9f9", padding: "16px", borderRadius: "10px", color: "#222" }}>
+      <div style={{ display: "grid", gap: "10px", background: "#f9f9f9", padding: "16px", borderRadius: "10px" }}>
         <label>
           Cart Subtotal (₹):{" "}
           <input type="number" value={subtotal} onChange={(e) => setSubtotal(e.target.value)} />
