@@ -2,6 +2,7 @@ import express from "express";
 import { randomBytes } from 'node:crypto'
 import 'dotenv/config'
 import { createClient } from '@supabase/supabase-js'
+import cors from "cors";
 
 const supabaseUrl = process.env.SUPABASE_URL
 const supabaseSecretKey = process.env.SUPABASE_SECRET_KEY
@@ -18,6 +19,7 @@ const supabase = createClient(supabaseUrl, supabaseSecretKey, {
 })
 
 const app = express()
+app.use(cors({ origin: "http://localhost:5173" }));
 const PORT = 3001
 
 app.use(express.json())
@@ -821,6 +823,67 @@ app.post("/api/parties/:shareCode/close", requireAuth, async (req, res) => {
   } catch (error) {
     console.error("Close party error:", error);
     return res.status(500).json({ error: "Unexpected server error" });
+  }
+});
+
+app.post("/api/student-verification", requireAuth, async (req, res) => {
+  try {
+    const authUser = req.authUser;
+
+    if (!authUser.email || !authUser.email_confirmed_at) {
+      return res.status(403).json({
+        error: "Confirm your email first",
+      });
+    }
+
+    const email = authUser.email.toLowerCase();
+    const domain = email.split("@")[1];
+
+    const { data: colleges, error: collegeError } = await supabase
+      .from("colleges")
+      .select("id, email_domain");
+
+    if (collegeError) {
+  console.error("College lookup error:", collegeError);
+  return res.status(500).json({
+    error: "Could not check college",
+  });
+}
+
+    const college = colleges.find(
+      (c) => c.email_domain?.toLowerCase().replace(/^@/, "") === domain
+    );
+
+    if (!college) {
+      return res.status(403).json({
+        error: "This email does not belong to a listed college",
+      });
+    }
+
+    const { data: profile, error: profileError } = await supabase
+      .from("users")
+      .update({
+        college_id: college.id,
+        is_student_verified: true,
+        verified_at: new Date().toISOString(),
+      })
+      .eq("email", email)
+      .select("id, college_id, is_student_verified, verified_at")
+      .maybeSingle();
+
+    if (profileError) {
+  console.error("Profile update error:", profileError);
+  return res.status(500).json({ error: "Could not update profile" });
+}
+
+    if (!profile) {
+      return res.status(404).json({ error: "Create your user profile first" });
+    }
+
+    return res.json({ message: "Student verified", profile });
+  } catch (error) {
+    console.error("Student verification error:", error);
+    return res.status(500).json({ error: "Verification failed" });
   }
 });
 

@@ -22,7 +22,9 @@ export default function PaymentModal({ isOpen, onClose, planKey = "tiffin", onSu
       <div style={styles.modal}>
         {!paid ? (
           <>
-            <h2 style={{ marginTop: 0 }}>Swiggy Yaari — {plan.name}</h2>
+            <h2 style={{ marginTop: 0, color: "#25233a" }}>
+  Swiggy Yaari — {plan.name}
+</h2>
             <p>
               <strong>₹{plan.price}</strong> for {plan.durationMonths}{" "}
               {plan.durationMonths === 1 ? "month" : "months"}
@@ -87,12 +89,13 @@ const styles = {
     marginTop: "20px",
   },
   cancelBtn: {
-    padding: "8px 14px",
-    borderRadius: "8px",
-    border: "1px solid #ccc",
-    background: "#f5f5f5",
-    cursor: "pointer",
-  },
+  padding: "8px 14px",
+  borderRadius: "8px",
+  border: "1px solid #ccc",
+  background: "#f5f5f5",
+  color: "#25233a",
+  cursor: "pointer",
+},
   payBtn: {
     padding: "8px 16px",
     borderRadius: "8px",
