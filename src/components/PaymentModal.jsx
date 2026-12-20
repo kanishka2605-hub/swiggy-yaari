@@ -1,21 +1,46 @@
 import React, { useState } from "react";
 import { PLANS } from "../utils/eligibleOrderRules";
+import { postAuthenticated } from "../api";
 
-export default function PaymentModal({ isOpen, onClose, planKey = "tiffin", onSuccess }) {
+export default function PaymentModal({
+  isOpen,
+  onClose,
+  planKey = "tiffin",
+  planId,
+  accessToken,
+  onSuccess,
+}) {
   const [processing, setProcessing] = useState(false);
   const [paid, setPaid] = useState(false);
+  const [error, setError] = useState("");
 
   if (!isOpen) return null;
   const plan = PLANS[planKey] || PLANS.tiffin;
 
-  const handlePay = () => {
-    setProcessing(true);
-    setTimeout(() => {
-      setProcessing(false);
-      setPaid(true);
-      if (onSuccess) onSuccess(plan);
-    }, 1200);
-  };
+  const handlePay = async () => {
+  if (!accessToken) {
+    setError("Sign in and verify your college email first.");
+    return;
+  }
+
+  setProcessing(true);
+  setError("");
+
+  try {
+    await postAuthenticated(
+      "/demo-subscriptions",
+      { planId },
+      accessToken
+    );
+
+    setPaid(true);
+    onSuccess?.(plan);
+  } catch (err) {
+    setError(err.message || "Could not activate demo subscription.");
+  } finally {
+    setProcessing(false);
+  }
+};
 
   return (
     <div style={styles.backdrop}>
@@ -35,6 +60,7 @@ export default function PaymentModal({ isOpen, onClose, planKey = "tiffin", onSu
               <li>Free delivery on batched hostel-gate orders</li>
             </ul>
             <div style={styles.actions}>
+              {error && <p role="alert" style={{ color: "#b42318" }}>{error}</p>}
               <button onClick={onClose} style={styles.cancelBtn} disabled={processing}>
                 Cancel
               </button>

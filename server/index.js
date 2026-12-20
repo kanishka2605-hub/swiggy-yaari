@@ -887,6 +887,298 @@ app.post("/api/student-verification", requireAuth, async (req, res) => {
   }
 });
 
+app.get('/api/checkout-context', requireAuth, async (req, res) => {
+  try {
+    console.log('Checkout context reached')
+    const { data: profile, error: profileError } = await supabase
+      .from('users')
+      .select('id, is_student_verified')
+      .eq('email', req.authUser.email.toLowerCase())
+      .maybeSingle()
+
+    if (profileError) throw profileError
+
+    if (!profile) {
+      return res.status(404).json({
+        error: 'Profile not found'
+      })
+    }
+
+    const { data: plan, error: planError } = await supabase
+      .from('active_plans')
+      .select('*')
+      .eq('user_id', profile.id)
+      .maybeSingle()
+
+    if (planError) throw planError
+
+    const now = new Date()
+    const monthStart = new Date(
+      Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)
+    ).toISOString()
+
+    const { data: usage, error: usageError } = await supabase
+      .from('monthly_discount_used')
+      .select('discount_used_inr')
+      .eq('user_id', profile.id)
+      .eq('month', monthStart)
+      .maybeSingle()
+
+    if (usageError) throw usageError
+
+    return res.json({
+      isStudentVerified: profile.is_student_verified === true,
+      activePlan: plan || null,
+      usedMonthlyDiscount: Number(usage?.discount_used_inr || 0)
+    })
+  } catch (error) {
+    console.error('Checkout context error:', error)
+
+    return res.status(500).json({
+      error: 'Could not load checkout information'
+    })
+  }
+})
+
+app.post('/api/demo-subscriptions', requireAuth, async (req, res) => {
+  if (
+    process.env.DEMO_PAYMENTS_ENABLED !== 'true' ||
+    process.env.NODE_ENV === 'production'
+  ) {
+    return res.status(403).json({ error: 'Demo payments disabled' })
+  }
+
+  const planId = Number(req.body.planId)
+
+  if (!Number.isSafeInteger(planId) || planId < 1) {
+    return res.status(400).json({ error: 'Invalid plan' })
+  }
+
+  try {
+    const { data: user, error: userError } = await supabase
+      .from('users')
+      .select('id, is_student_verified')
+      .eq('email', req.authUser.email.toLowerCase())
+      .maybeSingle()
+
+    if (userError) throw userError
+
+    if (!user?.is_student_verified) {
+      return res.status(403).json({ error: 'Verify your student account first' })
+    }
+
+    const { data: plan, error: planError } = await supabase
+      .from('plans')
+      .select('id, name, price_inr, duration_months')
+      .eq('id', planId)
+      .maybeSingle()
+
+    if (planError) throw planError
+    if (!plan) {
+      return res.status(404).json({ error: 'Plan not found' })
+    }
+
+    const today = new Date().toISOString().slice(0, 10)
+
+    const { data: existing, error: existingError } = await supabase
+      .from('subscriptions')
+      .select('id')
+      .eq('user_id', user.id)
+      .eq('status', 'active')
+      .gte('end_date', today)
+      .limit(1)
+      .maybeSingle()
+
+    if (existingError) throw existingError
+
+    if (existing) {
+      return res.status(409).json({ error: 'You already have an active plan' })
+    }
+
+    const start = new Date(`${today}T00:00:00Z`)
+    const end = new Date(start)
+    end.setUTCDate(1)
+    end.setUTCMonth(end.getUTCMonth() + plan.duration_months)
+
+    const lastDay = new Date(end)
+    lastDay.setUTCMonth(lastDay.getUTCMonth() + 1, 0)
+    end.setUTCDate(Math.min(start.getUTCDate(), lastDay.getUTCDate()))
+
+    const { data: subscription, error: insertError } = await supabase
+      .from('subscriptions')
+      .insert({
+        user_id: user.id,
+        plan_id: plan.id,
+        start_date: today,
+        end_date: end.toISOString().slice(0, 10),
+        price_paid_inr: plan.price_inr,
+        status: 'active'
+      })
+      .select()
+      .single()
+
+    if (insertError) throw insertError
+
+    return res.status(201).json({ subscription, demo: true })
+  } catch (error) {
+    console.error('Demo subscription error:', error.message)
+    return res.status(500).json({ error: 'Could not activate demo subscription' })
+  }
+})
+
+app.post('/api/checkout-quote', requireAuth, async (req, res) => {
+  try {
+    const items = req.body.items
+
+    if (
+      !Array.isArray(items) ||
+      items.length === 0 ||
+      items.length > 100 ||
+      items.some(item =>
+        !Number.isSafeInteger(item.id) ||
+        !Number.isSafeInteger(item.quantity) ||
+        item.quantity < 1 ||
+        item.quantity > 99
+      )
+    ) {
+      return res.status(400).json({ error: 'Invalid cart items' })
+    }
+
+    const ids = items.map(item => item.id)
+
+    if (new Set(ids).size !== ids.length) {
+      return res.status(400).json({ error: 'Duplicate cart items' })
+    }
+
+    const { data: menu, error: menuError } = await supabase
+      .from('menu_items')
+      .select('id, restaurant_id, price_inr')
+      .in('id', ids)
+
+    if (menuError) throw menuError
+
+    if (menu.length !== items.length) {
+      return res.status(400).json({ error: 'Menu item not found' })
+    }
+
+    if (new Set(menu.map(item => item.restaurant_id)).size !== 1) {
+      return res.status(400).json({
+        error: 'Order from one restaurant at a time'
+      })
+    }
+
+    const subtotal = items.reduce((sum, item) => {
+      const menuItem = menu.find(m => Number(m.id) === item.id)
+      return sum + menuItem.price_inr * item.quantity
+    }, 0)
+
+    const { data: user, error: userError } = await supabase
+      .from('users')
+      .select('id, is_student_verified')
+      .eq('email', req.authUser.email.toLowerCase())
+      .maybeSingle()
+
+    if (userError) throw userError
+
+    if (!user) {
+      return res.status(404).json({ error: 'Profile not found' })
+    }
+
+    let discount = 0
+
+    if (user.is_student_verified) {
+      const { data: plan, error: planError } = await supabase
+        .from('active_plans')
+        .select('*')
+        .eq('user_id', user.id)
+        .maybeSingle()
+
+      if (planError) throw planError
+
+      if (plan && subtotal > plan.min_order_inr) {
+        const now = new Date()
+        const monthStart = new Date(
+          Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)
+        ).toISOString()
+
+        const { data: usage, error: usageError } = await supabase
+          .from('monthly_discount_used')
+          .select('discount_used_inr')
+          .eq('user_id', user.id)
+          .eq('month', monthStart)
+          .maybeSingle()
+
+        if (usageError) throw usageError
+
+        const remaining = Math.max(
+          0,
+          plan.monthly_discount_cap_inr -
+            Number(usage?.discount_used_inr || 0)
+        )
+
+        discount = Math.min(
+          Math.round(subtotal * plan.discount_percent / 100),
+          remaining
+        )
+      }
+    }
+
+    return res.json({
+      subtotal,
+      discount,
+      estimatedTotal: subtotal - discount
+    })
+  } catch (error) {
+    console.error('Checkout quote error:', error)
+    return res.status(500).json({
+      error: 'Could not calculate checkout quote'
+    })
+  }
+})
+
+app.post('/api/demo-orders', requireAuth, async (req, res) => {
+  if (
+    process.env.DEMO_PAYMENTS_ENABLED !== 'true' ||
+    process.env.NODE_ENV === 'production'
+  ) {
+    return res.status(403).json({ error: 'Demo orders disabled' })
+  }
+
+  try {
+    const { data: user, error: userError } = await supabase
+      .from('users')
+      .select('id')
+      .eq('email', req.authUser.email.toLowerCase())
+      .maybeSingle()
+
+    if (userError) throw userError
+
+    if (!user) {
+      return res.status(404).json({ error: 'Profile not found' })
+    }
+
+    const { data: order, error } = await supabase.rpc(
+      'place_demo_delivery_order',
+      {
+        p_user_id: user.id,
+        p_items: req.body?.items
+      }
+    )
+
+    if (error) throw error
+
+    return res.status(201).json(order)
+  } catch (error) {
+    console.error('Demo order error:', error)
+
+    return res.status(error.code === 'P0001' ? 400 : 500).json({
+      error: error.code === 'P0001'
+        ? error.message
+        : 'Could not confirm demo order'
+    })
+  }
+})
+
 app.listen(PORT, ()=>{
     console.log(`Backend is running at http://localhost:${PORT}`)
 })

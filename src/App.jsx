@@ -1,6 +1,13 @@
 import { useEffect, useState } from "react";
 import "./App.css";
-import { getPlans, getRestaurants, getRestaurantMenu } from "./api";
+import {
+  getPlans,
+  getRestaurants,
+  getRestaurantMenu,
+  getAuthenticated,
+  postAuthenticated
+} from "./api";
+import { supabase } from "./supabase";
 import StudentVerification from "./StudentVerification";
 import PartyOrders from "./PartyOrders";
 import PaymentModal from "./components/PaymentModal";
@@ -23,7 +30,44 @@ function App() {
   const [selectedRestaurantId, setSelectedRestaurantId] = useState(null);
   const [selectedRestaurantName, setSelectedRestaurantName] = useState("");
   const [selectedPlan, setSelectedPlan] = useState(null);
+  const [selectedPlanId, setSelectedPlanId] = useState(null);
 const [activePlan, setActivePlan] = useState(null);
+const [session, setSession] = useState(null);
+const [isStudentVerified, setIsStudentVerified] = useState(false);
+
+useEffect(() => {
+  const { data: { subscription } } =
+    supabase.auth.onAuthStateChange((_event, currentSession) => {
+      setSession(currentSession);
+    });
+
+  return () => subscription.unsubscribe();
+}, []);
+
+useEffect(() => {
+  let cancelled = false;
+
+  if (!session?.access_token) {
+    setIsStudentVerified(false);
+    return;
+  }
+
+  setIsStudentVerified(false);
+
+  getAuthenticated("/me", session.access_token)
+    .then((profile) => {
+      if (!cancelled) {
+        setIsStudentVerified(profile.is_student_verified === true);
+      }
+    })
+    .catch(() => {
+      if (!cancelled) setIsStudentVerified(false);
+    });
+
+  return () => {
+    cancelled = true;
+  };
+}, [session?.access_token]);
 
   function addToCart(item) {
   setCart((current) => {
@@ -111,7 +155,10 @@ function changeCartQuantity(itemId, change) {
         )}
         {screen === "plans" && (
           <PlansScreen
-  onChoose={(plan) => setSelectedPlan(plan)}
+  onChoose={(plan, id) => {
+    setSelectedPlan(plan);
+    setSelectedPlanId(id);
+  }}
   activePlan={activePlan}
 />
         )}
@@ -141,9 +188,12 @@ function changeCartQuantity(itemId, change) {
 )}
     {screen === "checkout" && (
   <CheckoutScreen
-    cart={cart}
-    onBack={() => setScreen("cart")}
-  />
+  onChangeQuantity={changeCartQuantity}
+  cart={cart}
+  accessToken={session?.access_token}
+  onBack={() => setScreen("cart")}
+  onOrderPlaced={() => setCart([])}
+/>
 )}
       </main>
 
@@ -164,14 +214,14 @@ function changeCartQuantity(itemId, change) {
 
 {selectedPlan && (
   <PaymentModal
-    key={selectedPlan}
-    isOpen={true}
-    planKey={selectedPlan}
-    onClose={() => setSelectedPlan(null)}
-    onSuccess={() => {
-      setActivePlan(selectedPlan);
-    }}
-  />
+  key={selectedPlan}
+  isOpen={true}
+  planKey={selectedPlan}
+  planId={selectedPlanId}
+  accessToken={session?.access_token}
+  onClose={() => setSelectedPlan(null)}
+  onSuccess={() => setActivePlan(selectedPlan)}
+/>
 )}
     </div>
   );
@@ -348,7 +398,7 @@ async function sendVerificationLink(event) {
                 </ul>
                 <button
   className="button button-primary"
-  onClick={() => onChoose(plan.name.toLowerCase())}
+  onClick={() => onChoose(plan.name.toLowerCase(), plan.id)}
 >
   Choose {plan.name}
 </button>
@@ -505,21 +555,33 @@ function CartScreen({ cart, onBack, onChangeQuantity, onCheckout }) {
         <div className="menu-layout">
           <section className="panel">
             {cart.map((item) => (
-              <div className="cart-item-row" key={item.id}>
-                <div className="cart-item-info">
-                  <strong>{item.name}</strong>
-                  <small>₹{item.price_inr} each</small>
-                </div>
+  <div className="cart-item-row" key={item.id}>
+    <div className="cart-item-info">
+      <strong>{item.name}</strong>
+      <small>₹{item.price_inr} each</small>
+    </div>
 
-                <div className="quantity-control">
-                  <button onClick={() => onChangeQuantity(item.id, -1)}>−</button>
-                  <span>{item.quantity}</span>
-                  <button onClick={() => onChangeQuantity(item.id, 1)}>+</button>
-                </div>
+    <div className="quantity-control">
+      <button
+        type="button"
+        onClick={() => onChangeQuantity(item.id, -1)}
+      >
+        −
+      </button>
 
-                <strong>₹{item.price_inr * item.quantity}</strong>
-              </div>
-            ))}
+      <span>{item.quantity}</span>
+
+      <button
+        type="button"
+        onClick={() => onChangeQuantity(item.id, 1)}
+      >
+        +
+      </button>
+    </div>
+
+    <strong>₹{item.price_inr * item.quantity}</strong>
+  </div>
+))}
           </section>
 
           <aside className="host-panel booking-summary">
@@ -540,11 +602,124 @@ function CartScreen({ cart, onBack, onChangeQuantity, onCheckout }) {
   );
 }
 
-function CheckoutScreen({ cart, onBack }) {
+function CheckoutScreen({
+  cart,
+  onBack,
+  accessToken,
+  onChangeQuantity,
+  onOrderPlaced,
+}) {
+  const [context, setContext] = useState(null);
+const [contextError, setContextError] = useState("");
+const [quote, setQuote] = useState(null);
+const [quoteError, setQuoteError] = useState("");
+const [placing, setPlacing] = useState(false);
+const [order, setOrder] = useState(null);
+const [orderError, setOrderError] = useState("");
+
+async function placeDemoOrder() {
+  if (!accessToken || !quote || placing) return;
+
+  setPlacing(true);
+  setOrderError("");
+
+  try {
+    const result = await postAuthenticated(
+      "/demo-orders",
+      {
+        items: cart.map((item) => ({
+          id: item.id,
+          quantity: item.quantity,
+        })),
+      },
+      accessToken
+    );
+
+    setOrder(result);
+    onOrderPlaced();
+  } catch (error) {
+    setOrderError(
+      error.message || "Could not confirm order. Check before retrying."
+    );
+  } finally {
+    setPlacing(false);
+  }
+}
+
+useEffect(() => {
+  let cancelled = false;
+
+  setContext(null);
+  setContextError("");
+
+  if (!accessToken) return;
+
+  getAuthenticated("/checkout-context", accessToken)
+    .then((data) => {
+      if (!cancelled) setContext(data);
+    })
+    .catch(() => {
+      if (!cancelled) {
+        setContextError("Could not load membership details.");
+      }
+    });
+
+  return () => {
+    cancelled = true;
+  };
+}, [accessToken]);
+
+useEffect(() => {
+  let cancelled = false;
+
+  setQuote(null);
+  setQuoteError("");
+
+  if (!accessToken || cart.length === 0) return;
+
+  postAuthenticated(
+    "/checkout-quote",
+    {
+      items: cart.map((item) => ({
+        id: item.id,
+        quantity: item.quantity,
+      })),
+    },
+    accessToken
+  )
+    .then((data) => {
+      if (!cancelled) setQuote(data);
+    })
+    .catch((error) => {
+      if (!cancelled) {
+        setQuoteError(error.message || "Could not calculate discount.");
+      }
+    });
+
+  return () => {
+    cancelled = true;
+  };
+}, [cart, accessToken]);
+
   const subtotal = cart.reduce(
     (sum, item) => sum + item.price_inr * item.quantity,
     0
   );
+
+  if (order) {
+  return (
+    <section className="panel">
+      <h2>Demo order placed!</h2>
+      <p>Order ID — {order.orderId}</p>
+      <p>Discount — ₹{order.discount}</p>
+      <p>Order total — ₹{order.total}</p>
+      <button className="button button-primary" onClick={onBack}>
+        Back to cart
+      </button>
+    </section>
+  );
+}
+
 
   return (
     <>
@@ -574,17 +749,56 @@ function CheckoutScreen({ cart, onBack }) {
         </section>
 
         <aside className="host-panel booking-summary">
-          <p className="eyebrow lime-eyebrow">ORDER SUMMARY</p>
-          <h2>Review total</h2>
-          <div className="subtotal-row">
-            <span>Subtotal</span>
-            <strong>₹{subtotal}</strong>
-          </div>
-          <p>Payment and final order confirmation will be connected next.</p>
-          <button className="button button-lime" disabled>
-            Payment step coming next
-          </button>
-        </aside>
+  <p className="eyebrow lime-eyebrow">ORDER SUMMARY</p>
+  <h2>Review total</h2>
+
+  <div className="subtotal-row">
+    <span>Subtotal</span>
+    <strong>₹{subtotal}</strong>
+  </div>
+
+  {context && (
+    <div>
+      <p>Student verified — {context.isStudentVerified ? "Yes" : "No"}</p>
+      <p>Active plan — {context.activePlan?.plan_name || "No active plan"}</p>
+      <p>Monthly savings used — ₹{context.usedMonthlyDiscount}</p>
+    </div>
+  )}
+
+  {!accessToken && <p>Sign in to check your benefits.</p>}
+  {contextError && <p>{contextError}</p>}
+  {quoteError && <p role="alert">{quoteError}</p>}
+
+  {quote && (
+    <>
+      <div className="subtotal-row">
+        <span>Student discount</span>
+        <strong>−₹{quote.discount}</strong>
+      </div>
+
+      <div className="subtotal-row">
+        <span>Delivery</span>
+        <strong>₹35</strong>
+      </div>
+
+      <div className="subtotal-row">
+        <span>Estimated total</span>
+        <strong>₹{quote.estimatedTotal + 35}</strong>
+      </div>
+    </>
+  )}
+
+  {orderError && <p role="alert">{orderError}</p>}
+
+  <button
+    type="button"
+    className="button button-lime"
+    disabled={!accessToken || !quote || placing}
+    onClick={placeDemoOrder}
+  >
+    {placing ? "Placing order…" : "Place demo order"}
+  </button>
+</aside>
       </div>
     </>
   );
